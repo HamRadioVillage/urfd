@@ -110,6 +110,7 @@ int CTCSocket::GetFD(char module) const
 unsigned CTCSocket::SecondsDisconnected() const
 {
 	if (m_Connected) return 0;
+	std::lock_guard<std::mutex> lock(m_PipeMutex);
 	return unsigned((NowMs() - m_DownSinceMs) / 1000);
 }
 
@@ -206,15 +207,16 @@ void CTCSocket::CheckLiveness(int64_t now)
 {
 	nng_pipe pipe;
 	std::string addr;
+	int64_t silent;
 	{
 		std::lock_guard<std::mutex> lock(m_PipeMutex);
 		pipe = m_Pipe;
 		addr = m_PeerAddr;
+		silent = now - m_LastRxMs;
 	}
 	if (nng_pipe_id(pipe) <= 0 || ! m_PeerPings)
 		return;
 
-	const auto silent = now - m_LastRxMs;
 	if (silent > PEER_TIMEOUT_MS)
 	{
 		std::cout << "TC link: nothing from " << addr << " for " << silent / 1000 << "s, closing the connection so it can be re-established" << std::endl;
@@ -243,7 +245,10 @@ void CTCSocket::Dispatcher()
 
 		if (rv == 0)
 		{
-			m_LastRxMs = NowMs();
+			{
+				std::lock_guard<std::mutex> lock(m_PipeMutex);
+				m_LastRxMs = NowMs();
+			}
 			if (sz == sizeof(STCPacket))
 			{
 				STCPacket pkt;

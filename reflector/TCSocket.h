@@ -71,12 +71,14 @@ protected:
     std::atomic<bool> m_Connected; // true while there is a peer on the other end
 	std::string m_Modules;
 
-	// pair1 takes one peer at a time, and NNG tells us when it comes and goes
+	// pair1 takes one peer at a time, and NNG tells us when it comes and goes.
+	// m_PipeMutex guards everything from here to m_DownSinceMs. The times are not
+	// atomics because 64-bit atomics need libatomic on 32-bit ARM, where tcd runs.
 	mutable std::mutex m_PipeMutex;
 	nng_pipe m_Pipe;
 	std::string m_PeerAddr;
-	std::atomic<int64_t> m_LastRxMs;    // when anything last arrived from the peer
-	std::atomic<int64_t> m_DownSinceMs; // when the peer last went away
+	int64_t m_LastRxMs;    // when anything last arrived from the peer
+	int64_t m_DownSinceMs; // when the peer last went away
 	std::atomic<bool> m_PeerPings;      // the peer sends keepalives, so its silence means it is gone
 
     // Per-module input queues
