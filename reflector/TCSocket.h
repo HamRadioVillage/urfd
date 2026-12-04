@@ -80,6 +80,7 @@ protected:
 	int64_t m_LastRxMs;    // when anything last arrived from the peer
 	int64_t m_DownSinceMs; // when the peer last went away
 	std::atomic<bool> m_PeerPings;      // the peer sends keepalives, so its silence means it is gone
+	std::atomic<bool> m_Holding;        // Send() is holding back audio from a silent peer
 
     // Per-module input queues
     std::map<char, std::shared_ptr<CTCPacketQueue>> m_Queues;

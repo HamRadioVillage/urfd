@@ -16,7 +16,13 @@
 // refuses the transcoder's reconnects because it still believes it has a peer.
 //
 // Pings carry module '\0', which no end has configured, so a peer from before the keepalive drops them.
-static constexpr int64_t PING_INTERVAL_MS = 1000;
+//
+// Until a dead connection times out, whatever urfd sends piles up in pair1's queue, and pair1 hands
+// that pile to the next transcoder to connect. tcd shuts down when more than 200 frames are waiting
+// for one DVSI device, which serves up to three modules at 50 frames a second each. So once a
+// pinging transcoder has been silent for HOLD_MS, urfd holds back its audio rather than queue it.
+static constexpr int64_t PING_INTERVAL_MS = 500;
+static constexpr int64_t HOLD_MS = 1000;
 static constexpr int64_t PEER_TIMEOUT_MS = 5000;
 
 static int64_t NowMs()
@@ -46,7 +52,7 @@ static std::string PipeAddress(nng_pipe pipe)
 	}
 }
 
-CTCSocket::CTCSocket() : m_Running(false), m_Connected(false), m_LastRxMs(0), m_DownSinceMs(NowMs()), m_PeerPings(false)
+CTCSocket::CTCSocket() : m_Running(false), m_Connected(false), m_LastRxMs(0), m_DownSinceMs(NowMs()), m_PeerPings(false), m_Holding(false)
 {
 	m_Sock.id = 0;
 	m_Pipe.id = 0;
@@ -85,6 +91,26 @@ bool CTCSocket::Send(const STCPacket *packet)
 
 	// pair1 would hold this for whichever peer connects next, by which time it is stale audio
 	if (! m_Connected) return true;
+
+	// Only urfd holds back. tcd retries a failed send at once, and urfd discards late replies anyway.
+	if (! m_ClientQueue && m_PeerPings)
+	{
+		std::string addr;
+		int64_t silent;
+		{
+			std::lock_guard<std::mutex> lock(m_PipeMutex);
+			addr = m_PeerAddr;
+			silent = NowMs() - m_LastRxMs;
+		}
+		if (silent > HOLD_MS)
+		{
+			if (! m_Holding.exchange(true))
+				std::cout << "TC link: nothing from " << addr << " for " << silent << "ms, holding back audio until it answers" << std::endl;
+			return true;
+		}
+		if (m_Holding.exchange(false))
+			std::cout << "TC link: " << addr << " is answering again, sending audio" << std::endl;
+	}
 
 	int rv = nng_send(m_Sock, (void*)packet, sizeof(STCPacket), 0);
 	if (rv != 0)
@@ -172,6 +198,7 @@ void CTCSocket::PipeEvent(nng_pipe pipe, nng_pipe_ev ev, void *arg)
 			self->m_PeerAddr = PipeAddress(pipe);
 			self->m_LastRxMs = now;
 			self->m_PeerPings = false;
+			self->m_Holding = false;
 			self->m_Connected = true;
 			std::cout << "TC link UP: connected to " << self->m_PeerAddr << " after " << (now - self->m_DownSinceMs) / 1000 << "s down" << std::endl;
 			break;
